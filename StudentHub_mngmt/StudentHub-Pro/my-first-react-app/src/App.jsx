@@ -5,9 +5,71 @@ const API_URL = "http://localhost:3000/students";
 const LOGIN_URL = "http://localhost:3000/api/login";
 const REGISTER_URL = "http://localhost:3000/api/register";
 
+const DEFAULT_STUDENTS = [
+  {
+    id: 1,
+    rollNo: "BVOC-2026-01",
+    name: "Rahul Sharma",
+    course: "B.Voc Software Development",
+    semester: "6th Sem",
+    email: "rahul@example.com",
+    phone: "+91 9876543210",
+    attendance: 92,
+    feeStatus: "Paid",
+    skills: ["React", "Node.js", "Python", "SQL"],
+  },
+  {
+    id: 2,
+    rollNo: "BCA-2026-14",
+    name: "Priya Verma",
+    course: "BCA",
+    semester: "4th Sem",
+    email: "priya@example.com",
+    phone: "+91 9823456789",
+    attendance: 86,
+    feeStatus: "Paid",
+    skills: ["HTML", "CSS", "JavaScript", "PostgreSQL"],
+  },
+  {
+    id: 3,
+    rollNo: "BTECH-2026-08",
+    name: "Aman Gupta",
+    course: "B.Tech CSE",
+    semester: "6th Sem",
+    email: "aman@example.com",
+    phone: "+91 9711223344",
+    attendance: 71,
+    feeStatus: "Pending",
+    skills: ["Java", "C++", "Data Structures"],
+  },
+];
+
+// LocalStorage Helpers (For Mobile / Live Cloud Hosting without Backend)
+const getLocalStudents = () => {
+  const saved = localStorage.getItem("studenthub_students");
+  if (!saved) {
+    localStorage.setItem("studenthub_students", JSON.stringify(DEFAULT_STUDENTS));
+    return DEFAULT_STUDENTS;
+  }
+  return JSON.parse(saved);
+};
+
+const saveLocalStudents = (list) => {
+  localStorage.setItem("studenthub_students", JSON.stringify(list));
+};
+
+const getLocalUsers = () => {
+  return JSON.parse(localStorage.getItem("studenthub_users") || "[]");
+};
+
+const saveLocalUsers = (users) => {
+  localStorage.setItem("studenthub_users", JSON.stringify(users));
+};
+
 function App() {
   const [students, setStudents] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [isOfflineMode, setIsOfflineMode] = useState(false);
 
   // Navigation & View Modes
   const [activeTab, setActiveTab] = useState("students");
@@ -27,7 +89,7 @@ function App() {
     JSON.parse(localStorage.getItem("userInfo") || "null")
   );
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
-  const [authMode, setAuthMode] = useState("register"); // "login" | "register"
+  const [authMode, setAuthMode] = useState("register");
   const [authForm, setAuthForm] = useState({
     fullName: "",
     username: "",
@@ -59,16 +121,24 @@ function App() {
     setTimeout(() => setToast(null), 3200);
   };
 
-  // Fetch Students
+  // Smart Fetch: Tries Backend API first, falls back to Mobile/Browser Storage
   const fetchStudents = async () => {
     try {
       setLoading(true);
-      const res = await fetch(API_URL);
-      if (!res.ok) throw new Error("Failed to fetch");
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 1500);
+
+      const res = await fetch(API_URL, { signal: controller.signal });
+      clearTimeout(timeoutId);
+
+      if (!res.ok) throw new Error("API unavailable");
       const data = await res.json();
       setStudents(data);
-    } catch (err) {
-      showToast("Backend server se connect nahi ho paya!", "error");
+      setIsOfflineMode(false);
+    } catch {
+      // Automatically switch to standalone browser/mobile storage
+      setStudents(getLocalStudents());
+      setIsOfflineMode(true);
     } finally {
       setLoading(false);
     }
@@ -78,7 +148,7 @@ function App() {
     fetchStudents();
   }, []);
 
-  // Auth Handler (Register or Login)
+  // Auth Handler (Supports both Backend & Standalone Mobile Mode)
   const handleAuthSubmit = async (e) => {
     e.preventDefault();
 
@@ -87,6 +157,55 @@ function App() {
       return;
     }
 
+    if (isOfflineMode) {
+      const users = getLocalUsers();
+      const cleanUser = authForm.username.trim().toLowerCase();
+
+      if (authMode === "register") {
+        if (authForm.password.length < 4) {
+          showToast("Password kam se kam 4 characters ka rakhein.", "error");
+          return;
+        }
+        if (users.some((u) => u.username === cleanUser)) {
+          showToast("Ye username pehle se exist karta hai!", "error");
+          return;
+        }
+        const newUser = {
+          fullName: authForm.fullName.trim(),
+          username: cleanUser,
+          password: authForm.password,
+        };
+        saveLocalUsers([...users, newUser]);
+
+        const localToken = "local-session-" + Date.now();
+        localStorage.setItem("userToken", localToken);
+        localStorage.setItem("userInfo", JSON.stringify(newUser));
+        setToken(localToken);
+        setCurrentUser(newUser);
+        setIsAuthModalOpen(false);
+        setAuthForm({ fullName: "", username: "", password: "", confirmPassword: "" });
+        showToast(`Welcome ${newUser.fullName}! Account create ho gaya.`);
+      } else {
+        const found = users.find(
+          (u) => u.username === cleanUser && u.password === authForm.password
+        );
+        if (!found) {
+          showToast("Galat username ya password!", "error");
+          return;
+        }
+        const localToken = "local-session-" + Date.now();
+        localStorage.setItem("userToken", localToken);
+        localStorage.setItem("userInfo", JSON.stringify(found));
+        setToken(localToken);
+        setCurrentUser(found);
+        setIsAuthModalOpen(false);
+        setAuthForm({ fullName: "", username: "", password: "", confirmPassword: "" });
+        showToast(`Welcome back, ${found.fullName}!`);
+      }
+      return;
+    }
+
+    // Backend API Auth
     try {
       const endpoint = authMode === "register" ? REGISTER_URL : LOGIN_URL;
       const bodyPayload =
@@ -196,6 +315,33 @@ function App() {
       skills: skillsArray,
     };
 
+    if (isOfflineMode) {
+      if (editingStudent) {
+        const updatedList = students.map((s) =>
+          s.id === editingStudent.id ? { ...s, ...payload, id: editingStudent.id } : s
+        );
+        setStudents(updatedList);
+        saveLocalStudents(updatedList);
+        if (selectedProfile?.id === editingStudent.id) {
+          setSelectedProfile({ ...editingStudent, ...payload });
+        }
+        showToast(`${payload.name} ka record update ho gaya!`);
+      } else {
+        const nextId = students.length > 0 ? Math.max(...students.map((s) => s.id)) + 1 : 1;
+        const newStudent = {
+          ...payload,
+          id: nextId,
+          rollNo: payload.rollNo.trim() || `STD-${100 + nextId}`,
+        };
+        const updatedList = [...students, newStudent];
+        setStudents(updatedList);
+        saveLocalStudents(updatedList);
+        showToast(`${newStudent.name} successfully add ho gaya!`);
+      }
+      setIsFormModalOpen(false);
+      return;
+    }
+
     try {
       const url = editingStudent ? `${API_URL}/${editingStudent.id}` : API_URL;
       const method = editingStudent ? "PUT" : "POST";
@@ -241,6 +387,15 @@ function App() {
       return;
     }
     if (!window.confirm(`Kya aap "${student.name}" ko permanently delete karna chahte hain?`)) {
+      return;
+    }
+
+    if (isOfflineMode) {
+      const updatedList = students.filter((s) => s.id !== student.id);
+      setStudents(updatedList);
+      saveLocalStudents(updatedList);
+      if (selectedProfile?.id === student.id) setSelectedProfile(null);
+      showToast(`${student.name} ko delete kar diya gaya.`, "info");
       return;
     }
 
@@ -343,7 +498,9 @@ function App() {
       <nav className="navbar">
         <div className="nav-brand">
           <span className="brand-icon">🎓</span>
-          <span className="brand-text">StudentHub <span className="pro-badge">PRO</span></span>
+          <span className="brand-text">
+            StudentHub <span className="pro-badge">PRO</span>
+          </span>
         </div>
 
         <div className="nav-links">
